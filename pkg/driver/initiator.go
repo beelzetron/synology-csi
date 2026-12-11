@@ -260,11 +260,18 @@ func (t *tools) iscsiadm_list_node_iqns() ([]string, error) {
 	}
 
 	var iqns []string
+	seen := make(map[string]bool)
 	for _, line := range strings.Split(string(out), "\n") {
 		e := strings.Fields(line)
 		if len(e) < 2 {
 			continue
 		}
+		// iscsiadm -m node lists one entry per (target, portal) pair; the same
+		// IQN appears once per portal. Keep one delete per IQN.
+		if seen[e[1]] {
+			continue
+		}
+		seen[e[1]] = true
 		iqns = append(iqns, e[1])
 	}
 	return iqns, nil

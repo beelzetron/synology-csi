@@ -128,6 +128,8 @@ func TestSweepDeletesStaleCSINodeRecords(t *testing.T) {
 			{out: nil, err: exitCodeErr{code: 21}}, // no live sessions
 			{out: []byte(
 				"192.168.1.10:3260,1 iqn.2000-01.com.synology:nas.pvc-stale1\n" +
+					// second portal for the same target must not trigger a second delete
+					"192.168.1.11:3260,1 iqn.2000-01.com.synology:nas.pvc-stale1\n" +
 					"192.168.1.10:3260,1 iqn.2000-01.com.synology:nas.pvc-stale2\n" +
 					"192.168.1.10:3260,1 iqn.1994-05.com.example:foreign\n"), err: nil},
 			{out: nil, err: nil}, // delete stale1
