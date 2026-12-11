@@ -60,6 +60,65 @@ func (s *seqFakeExecutor) CommandContext(ctx context.Context, cmd string, args .
 	return s.Command(cmd, args...)
 }
 
+func TestLoginWithoutSessionCreatesRecordAndLogsIn(t *testing.T) {
+	t.Parallel()
+	iqn := "iqn.2000-01.com.synology:nas.pvc-login"
+	portal := "192.168.1.10:3260"
+	ex := &seqFakeExecutor{
+		cfg: []stubCmd{
+			{out: nil, err: exitCodeErr{code: 21}}, // no active sessions
+			{out: nil, err: nil},                   // node record created
+			{out: nil, err: nil},                   // login
+			{out: nil, err: nil},                   // node.startup=manual
+		},
+	}
+	d := &initiatorDriver{tools: NewTools(ex)}
+	if err := d.login(iqn, portal); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"iscsiadm", "-m", "session"},
+		{"iscsiadm", "-m", "node", "--targetname", iqn, "--portal", portal, "--op", "new"},
+		{"iscsiadm", "-m", "node", "--targetname", iqn, "--portal", portal, "--login"},
+		{"iscsiadm", "-m", "node", "--targetname", iqn, "--portal", portal, "--op", "update", "--name", "node.startup", "--value", "manual"},
+	}
+	if len(ex.calls) != len(want) {
+		t.Fatalf("calls: got %d want %d: %#v", len(ex.calls), len(want), ex.calls)
+	}
+	for i := range want {
+		for j := range want[i] {
+			if ex.calls[i][j] != want[i][j] {
+				t.Fatalf("call %d arg %d: got %q want %q", i, j, ex.calls[i][j], want[i][j])
+			}
+		}
+	}
+}
+
+// TestLoginFailsNoDiscovery ensures a failed login does not fall back to
+// sendtargets discovery: no discoverydb call may ever appear.
+func TestLoginNeverRunsDiscovery(t *testing.T) {
+	t.Parallel()
+	iqn := "iqn.2000-01.com.synology:nas.pvc-nodisc"
+	ex := &seqFakeExecutor{
+		cfg: []stubCmd{
+			{out: nil, err: exitCodeErr{code: 21}}, // no active sessions
+			{out: nil, err: nil},                   // node record created
+			{out: nil, err: errors.New("login refused")},
+		},
+	}
+	d := &initiatorDriver{tools: NewTools(ex)}
+	if err := d.login(iqn, "192.168.1.10:3260"); err == nil {
+		t.Fatal("expected login error")
+	}
+	for i, call := range ex.calls {
+		for _, a := range call {
+			if a == "discoverydb" || a == "--discover" {
+				t.Fatalf("call %d used discovery: %v", i, call)
+			}
+		}
+	}
+}
+
 func TestLogoutWithSessionRunsLogoutThenNodeDelete(t *testing.T) {
 	t.Parallel()
 	iqn := "iqn.2000-01.com.synology:nas.pvc-test"

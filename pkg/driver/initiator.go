@@ -110,13 +110,17 @@ func (t *tools) iscsiadm_session() []iscsiSession {
 	return parseSessions(string(out))
 }
 
-func (t *tools) iscsiadm_discovery(portal string) error {
+// iscsiadm_node_new creates a persistent node record for the target at the
+// given portal without any discovery. Scoping the record to exactly the IQN
+// being staged keeps the local iscsi DB free of login candidates for every
+// other target the portal exports (a DSM without initiator ACLs returns them
+// all to sendtargets discovery).
+func (t *tools) iscsiadm_node_new(iqn, portal string) error {
 	cmd := t.iscsiadm(
-		"-m", "discoverydb",
-		"--type", "sendtargets",
+		"-m", "node",
+		"--targetname", iqn,
 		"--portal", portal,
-		"--op", "new",
-		"--discover")
+		"--op", "new")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s (%v)", string(out), err)
@@ -212,14 +216,22 @@ func (t *tools) listSessionsByIqn(targetIqn string) (matchedSessions []iscsiSess
 	return matchedSessions
 }
 
+// login brings the named target's session up on the given portal without
+// sendtargets discovery. A discovery against a portal without initiator ACLs
+// returns every target the DSM exports, and open-iscsi persists a node record
+// with node.startup=automatic for each one; on iscsid restarts and node boots
+// those records replay as logins and saturate the array's per-target session
+// limit. Instead, a node record is created for exactly this target and kept
+// node.startup=manual, so the session only ever comes up when the driver
+// stages the volume.
 func (d *initiatorDriver) login(targetIqn string, portal string) error {
 	if d.tools.hasSession(targetIqn, portal) {
 		log.Infof("Session[%s] already exists.", targetIqn)
 		return nil
 	}
 
-	if err := d.tools.iscsiadm_discovery(portal); err != nil {
-		log.Errorf("Failed to discover portal [%s]: %v", portal, err)
+	if err := d.tools.iscsiadm_node_new(targetIqn, portal); err != nil {
+		log.Errorf("Failed to create node record for target [%s] portal [%s]: %v", targetIqn, portal, err)
 		return err
 	}
 
