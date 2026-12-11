@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/SynologyOpenSource/synology-csi/pkg/models"
 	"github.com/SynologyOpenSource/synology-csi/pkg/utils/hostexec"
 	log "github.com/sirupsen/logrus"
 	utilexec "k8s.io/utils/exec"
@@ -110,13 +111,17 @@ func (t *tools) iscsiadm_session() []iscsiSession {
 	return parseSessions(string(out))
 }
 
-func (t *tools) iscsiadm_discovery(portal string) error {
+// iscsiadm_node_new creates a persistent node record for the target at the
+// given portal without any discovery. Scoping the record to exactly the IQN
+// being staged keeps the local iscsi DB free of login candidates for every
+// other target the portal exports (a DSM without initiator ACLs returns them
+// all to sendtargets discovery).
+func (t *tools) iscsiadm_node_new(iqn, portal string) error {
 	cmd := t.iscsiadm(
-		"-m", "discoverydb",
-		"--type", "sendtargets",
+		"-m", "node",
+		"--targetname", iqn,
 		"--portal", portal,
-		"--op", "new",
-		"--discover")
+		"--op", "new")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s (%v)", string(out), err)
@@ -212,14 +217,22 @@ func (t *tools) listSessionsByIqn(targetIqn string) (matchedSessions []iscsiSess
 	return matchedSessions
 }
 
+// login brings the named target's session up on the given portal without
+// sendtargets discovery. A discovery against a portal without initiator ACLs
+// returns every target the DSM exports, and open-iscsi persists a node record
+// with node.startup=automatic for each one; on iscsid restarts and node boots
+// those records replay as logins and saturate the array's per-target session
+// limit. Instead, a node record is created for exactly this target and kept
+// node.startup=manual, so the session only ever comes up when the driver
+// stages the volume.
 func (d *initiatorDriver) login(targetIqn string, portal string) error {
 	if d.tools.hasSession(targetIqn, portal) {
 		log.Infof("Session[%s] already exists.", targetIqn)
 		return nil
 	}
 
-	if err := d.tools.iscsiadm_discovery(portal); err != nil {
-		log.Errorf("Failed to discover portal [%s]: %v", portal, err)
+	if err := d.tools.iscsiadm_node_new(targetIqn, portal); err != nil {
+		log.Errorf("Failed to create node record for target [%s] portal [%s]: %v", targetIqn, portal, err)
 		return err
 	}
 
@@ -235,6 +248,68 @@ func (d *initiatorDriver) login(targetIqn string, portal string) error {
 	log.Infof("Login target portal [%s], iqn [%s].", portal, targetIqn)
 
 	return nil
+}
+
+// iscsiadm_list_node_iqns returns the IQNs of every node record persisted in
+// the local iscsi database ('iscsiadm -m node').
+func (t *tools) iscsiadm_list_node_iqns() ([]string, error) {
+	cmd := t.iscsiadm("-m", "node")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// exit 21 means the node DB is empty — an empty list, not an error.
+		if exitErr, ok := err.(utilexec.ExitError); ok && exitErr.ExitStatus() == 21 {
+			return []string{}, nil
+		}
+		return nil, fmt.Errorf("%s (%v)", string(out), err)
+	}
+
+	var iqns []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(string(out), "\n") {
+		e := strings.Fields(line)
+		if len(e) < 2 {
+			continue
+		}
+		// iscsiadm -m node lists one entry per (target, portal) pair; the same
+		// IQN appears once per portal. Keep one delete per IQN.
+		if seen[e[1]] {
+			continue
+		}
+		seen[e[1]] = true
+		iqns = append(iqns, e[1])
+	}
+	return iqns, nil
+}
+
+// sweepStaleISCSINodeRecords deletes persisted node records for Synology
+// CSI-managed targets that have no live session on this node. Records left by
+// older driver versions (or by anything that slipped through teardown) come
+// back as automatic logins on iscsid restarts and node boots; with
+// max_sessions=1 per target those replays can lock other nodes out. Any
+// volume staged later recreates its record on demand (see login), so removing
+// an unowned record is always safe. Non-Synology IQNs are never touched.
+func (d *initiatorDriver) sweepStaleISCSINodeRecords() {
+	live := make(map[string]bool)
+	for _, s := range d.tools.iscsiadm_session() {
+		live[s.Iqn] = true
+	}
+
+	iqns, err := d.tools.iscsiadm_list_node_iqns()
+	if err != nil {
+		log.Warnf("iscsi sweep: failed to list node records: %v", err)
+		return
+	}
+
+	for _, iqn := range iqns {
+		if !strings.HasPrefix(iqn, models.IqnPrefix) || live[iqn] {
+			continue
+		}
+		if err := d.tools.iscsiadm_node_delete_all(iqn); err != nil {
+			log.Warnf("iscsi sweep: failed to remove stale node records for %s: %v", iqn, err)
+		} else {
+			log.Infof("iscsi sweep: removed stale node records for %s (no live session)", iqn)
+		}
+	}
 }
 
 func (d *initiatorDriver) logout(targetIqn string, ip string) error {

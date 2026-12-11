@@ -93,7 +93,7 @@ func getK8sClient() clientset.Interface {
 }
 
 func NewNodeServer(d *Driver) *nodeServer {
-	return &nodeServer{
+	ns := &nodeServer{
 		Driver:     d,
 		dsmService: d.DsmService,
 		Mounter: &mount.SafeFormatAndMount{
@@ -109,6 +109,15 @@ func NewNodeServer(d *Driver) *nodeServer {
 		tools:     d.tools,
 		pathLocks: newPathLockSet(),
 	}
+
+	// Clean up stale open-iscsi node records for Synology CSI targets left by
+	// older driver versions: without this they replay as automatic logins on
+	// iscsid restarts and node boots. Runs in the background so plugin
+	// registration is never delayed; on the controller pod (no sessions and no
+	// iscsi DB) it is a no-op.
+	go ns.Initiator.sweepStaleISCSINodeRecords()
+
+	return ns
 }
 
 func NewIdentityServer(d *Driver) *identityServer {
