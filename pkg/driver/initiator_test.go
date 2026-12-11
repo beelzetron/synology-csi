@@ -188,13 +188,31 @@ func TestSweepKeepsLiveSessions(t *testing.T) {
 }
 
 // TestSweepToleratesListingFailure: when the node DB cannot be read the sweep
-// logs and gives up instead of deleting anything.
+// logs and gives up instead of deleting anything. An empty node DB (exit 21)
+// is an empty list, not a failure.
 func TestSweepToleratesListingFailure(t *testing.T) {
 	t.Parallel()
 	ex := &seqFakeExecutor{
 		cfg: []stubCmd{
 			{out: nil, err: exitCodeErr{code: 21}}, // no live sessions
 			{out: nil, err: errors.New("iscsid socket not found")},
+		},
+	}
+	d := &initiatorDriver{tools: NewTools(ex)}
+	d.sweepStaleISCSINodeRecords()
+	if len(ex.calls) != 2 {
+		t.Fatalf("calls: got %d want 2 (no deletes): %#v", len(ex.calls), ex.calls)
+	}
+}
+
+// TestSweepEmptyNodeDBIsQuiet: exit 21 from 'iscsiadm -m node' (no records)
+// must not produce warnings or deletes.
+func TestSweepEmptyNodeDBIsQuiet(t *testing.T) {
+	t.Parallel()
+	ex := &seqFakeExecutor{
+		cfg: []stubCmd{
+			{out: nil, err: exitCodeErr{code: 21}}, // no live sessions
+			{out: nil, err: exitCodeErr{code: 21}}, // no node records
 		},
 	}
 	d := &initiatorDriver{tools: NewTools(ex)}

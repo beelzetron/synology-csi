@@ -256,6 +256,10 @@ func (t *tools) iscsiadm_list_node_iqns() ([]string, error) {
 	cmd := t.iscsiadm("-m", "node")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		// exit 21 means the node DB is empty — an empty list, not an error.
+		if exitErr, ok := err.(utilexec.ExitError); ok && exitErr.ExitStatus() == 21 {
+			return []string{}, nil
+		}
 		return nil, fmt.Errorf("%s (%v)", string(out), err)
 	}
 
