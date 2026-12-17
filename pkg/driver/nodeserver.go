@@ -999,6 +999,19 @@ func (ns *nodeServer) cleanupStaleMountDir(mountPath string) error {
 	if !notMount {
 		return fmt.Errorf("%s is still a mount point - refusing to remove its content", mountPath)
 	}
+	// Block-volume publish targets are regular files (bind-mounted device nodes),
+	// not directories. os.ReadDir on such a path fails with ENOTDIR forever, which
+	// keeps NodeUnpublishVolume from reaching os.Remove and blocks pod teardown.
+	info, err := os.Stat(mountPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return nil
+	}
 	entries, err := os.ReadDir(mountPath)
 	if err != nil {
 		if os.IsNotExist(err) {

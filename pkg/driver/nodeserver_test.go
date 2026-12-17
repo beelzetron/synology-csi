@@ -533,3 +533,39 @@ func TestCleanupStaleMountDirRefusesMountedPath(t *testing.T) {
 		t.Fatalf("content removed while still mounted: %v", err)
 	}
 }
+
+// TestNodeUnpublishVolumeRemovesBlockFileTarget guards the raw-block case: for a
+// block volume kubelet's publish target is a regular file (bind-mounted device
+// node), not a directory. cleanupStaleMountDir must accept it without os.ReadDir
+// failing with ENOTDIR, and the file must be removed so teardown completes.
+func TestNodeUnpublishVolumeRemovesBlockFileTarget(t *testing.T) {
+	targetPath := filepath.Join(t.TempDir(), "publish-file")
+	if err := os.WriteFile(targetPath, nil, 0750); err != nil {
+		t.Fatalf("prepare block publish file: %v", err)
+	}
+	ns := &nodeServer{Mounter: &mount.SafeFormatAndMount{Interface: mount.NewFakeMounter(nil)}}
+
+	if _, err := ns.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{
+		VolumeId:   "vol",
+		TargetPath: targetPath,
+	}); err != nil {
+		t.Fatalf("NodeUnpublishVolume returned %v, want success", err)
+	}
+	if _, err := os.Stat(targetPath); !os.IsNotExist(err) {
+		t.Fatalf("block publish target still present after unpublish: %v", err)
+	}
+}
+
+// TestCleanupStaleMountDirSkipsNonDirectory guards the helper directly: a
+// non-directory target has no stale entries to clean and must not error.
+func TestCleanupStaleMountDirSkipsNonDirectory(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "publish-file")
+	if err := os.WriteFile(filePath, nil, 0750); err != nil {
+		t.Fatalf("prepare block publish file: %v", err)
+	}
+	ns := &nodeServer{Mounter: &mount.SafeFormatAndMount{Interface: mount.NewFakeMounter(nil)}}
+
+	if err := ns.cleanupStaleMountDir(filePath); err != nil {
+		t.Fatalf("cleanupStaleMountDir returned %v for a regular file, want nil", err)
+	}
+}
